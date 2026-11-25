@@ -750,6 +750,7 @@ func.func @q5_0_gemm_lowered(%a: tensor<?x2x4x64xf16>, %d: tensor<8x2x8x2xf16>, 
   hal.executable.target = #hal.executable.target<"llvm-cpu", "xyz", {ukernels = "q5_0_gemm", target_triple="x86_64-xyz-xyz", cpu_features="+avx512f"}>
 } {
   %c1_i32 = arith.constant 1 : i32
+  %c2_i32 = arith.constant 2 : i32
   %c4_i32 = arith.constant 4 : i32
   %c7_i32 = arith.constant 7 : i32
   %c15_i32 = arith.constant 15 : i32
@@ -764,9 +765,8 @@ func.func @q5_0_gemm_lowered(%a: tensor<?x2x4x64xf16>, %d: tensor<8x2x8x2xf16>, 
     ^bb0(%a_e: f16, %d_e: f16, %qh_e: i8, %qs_e: i8, %out_e: f32):
       %idx = linalg.index 5 : index
       %kk = arith.index_cast %idx : index to i32
-      %hsel = arith.shrui %kk, %c4_i32 : i32
-      %h = arith.andi %hsel, %c1_i32 : i32
-      %nib_shift = arith.muli %h, %c4_i32 : i32
+      %hsel = arith.shrui %kk, %c2_i32 : i32
+      %nib_shift = arith.andi %hsel, %c4_i32 : i32
       %qs32 = arith.extui %qs_e : i8 to i32
       %qs_sh = arith.shrui %qs32, %nib_shift : i32
       %low4 = arith.andi %qs_sh, %c15_i32 : i32
@@ -804,6 +804,7 @@ func.func @q5_0_gemm_look_alike_not_matched(%a: tensor<?x2x4x64xf16>, %d: tensor
   hal.executable.target = #hal.executable.target<"llvm-cpu", "xyz", {ukernels = "all", target_triple="x86_64-xyz-xyz", cpu_features="+avx512f"}>
 } {
   %c1_i32 = arith.constant 1 : i32
+  %c2_i32 = arith.constant 2 : i32
   %c4_i32 = arith.constant 4 : i32
   %c7_i32 = arith.constant 7 : i32
   %c15_i32 = arith.constant 15 : i32
@@ -816,9 +817,8 @@ func.func @q5_0_gemm_look_alike_not_matched(%a: tensor<?x2x4x64xf16>, %d: tensor
     ^bb0(%a_e: f16, %d_e: f16, %qh_e: i8, %qs_e: i8, %out_e: f32):
       %idx = linalg.index 5 : index
       %kk = arith.index_cast %idx : index to i32
-      %hsel = arith.shrui %kk, %c4_i32 : i32
-      %h = arith.andi %hsel, %c1_i32 : i32
-      %nib_shift = arith.muli %h, %c4_i32 : i32
+      %hsel = arith.shrui %kk, %c2_i32 : i32
+      %nib_shift = arith.andi %hsel, %c4_i32 : i32
       %qs32 = arith.extui %qs_e : i8 to i32
       %qs_sh = arith.shrui %qs32, %nib_shift : i32
       %low4 = arith.andi %qs_sh, %c15_i32 : i32

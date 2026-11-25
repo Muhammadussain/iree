@@ -17,14 +17,31 @@
 // elements; stride0 is the distance between two steps of the outermost
 // dimension. Inner dimensions are contiguous.
 IREE_UK_EXPORT void iree_uk_q5_0_gemm(
-    const void* a_buffer, iree_uk_index_t a_offset, iree_uk_index_t a_stride0,
-    const void* d_buffer, iree_uk_index_t d_offset, iree_uk_index_t d_stride0,
+    const void* a_buffer, iree_uk_index_t a_offset,
+    const void* d_buffer, iree_uk_index_t d_offset,
     const void* qh_buffer, iree_uk_index_t qh_offset,
-    iree_uk_index_t qh_stride0, const void* qs_buffer,
-    iree_uk_index_t qs_offset, iree_uk_index_t qs_stride0, void* out_buffer,
-    iree_uk_index_t out_offset, iree_uk_index_t out_stride0, iree_uk_index_t M1,
-    iree_uk_index_t N1, iree_uk_index_t K1, iree_uk_int32_t M0,
-    iree_uk_int32_t N0, iree_uk_int32_t K0, iree_uk_uint32_t flags,
+    const void* qs_buffer, iree_uk_index_t qs_offset,
+    void* out_buffer, iree_uk_index_t out_offset,
+    iree_uk_index_t K1, iree_uk_int32_t M0, iree_uk_int32_t N0,
+    iree_uk_int32_t K0, iree_uk_uint32_t flags,
     const iree_uk_uint64_t* cpu_data);
+ #endif  // IREE_BUILTINS_UKERNEL_Q5_0_GEMM_H_
 
-#endif  // IREE_BUILTINS_UKERNEL_Q5_0_GEMM_H_
+
+
+
+
+
+
+    
+// IREE_UK_EXPORT void iree_uk_q5_0_gemm(
+//     const void* a_buffer, iree_uk_index_t a_offset, iree_uk_index_t a_stride0,
+//     const void* d_buffer, iree_uk_index_t d_offset, iree_uk_index_t d_stride0,
+//     const void* qh_buffer, iree_uk_index_t qh_offset,
+//     iree_uk_index_t qh_stride0, const void* qs_buffer,
+//     iree_uk_index_t qs_offset, iree_uk_index_t qs_stride0, void* out_buffer,
+//     iree_uk_index_t out_offset, iree_uk_index_t out_stride0, iree_uk_index_t M1,
+//     iree_uk_index_t N1, iree_uk_index_t K1, iree_uk_int32_t M0,
+//     iree_uk_int32_t N0, iree_uk_int32_t K0, iree_uk_uint32_t flags,
+//     const iree_uk_uint64_t* cpu_data);
+

@@ -779,7 +779,7 @@ static bool isKK(Value v) {
 }
 
 /// The body must compute (operands in exactly this order):
-///   nibble = (extui(qs) >> (((kk >> 4) & 1) * 4)) & 15
+///   nibble = (extui(qs) >> ((kk >> 2) & 4)) & 15
 ///   hbitUp = ((extui(qh) >> (kk & 7)) & 1) << 4
 ///   w      = sitofp((nibble | hbitUp) - 16) * extf(d)
 ///   out'   = (extf(a) * w) + out
@@ -834,17 +834,13 @@ static bool matchPackedQ5_0Body(Block &block) {
   if (!qsShift || !isExtOf<arith::ExtUIOp>(qsShift.getLhs(), qs)) {
     return false;
   }
-  // shift = ((kk >> 4) & 1) * 4
-  auto mul4 = qsShift.getRhs().getDefiningOp<arith::MulIOp>();
-  if (!mul4 || !isConst(mul4.getRhs(), 4)) {
+  // shift = (kk >> 2) & 4   (0 for weights 0..15, 4 for weights 16..31)
+  auto and4 = qsShift.getRhs().getDefiningOp<arith::AndIOp>();
+  if (!and4 || !isConst(and4.getRhs(), 4)) {
     return false;
   }
-  auto and1 = mul4.getLhs().getDefiningOp<arith::AndIOp>();
-  if (!and1 || !isConst(and1.getRhs(), 1)) {
-    return false;
-  }
-  auto kkShr4 = and1.getLhs().getDefiningOp<arith::ShRUIOp>();
-  if (!kkShr4 || !isKK(kkShr4.getLhs()) || !isConst(kkShr4.getRhs(), 4)) {
+  auto kkShr2 = and4.getLhs().getDefiningOp<arith::ShRUIOp>();
+  if (!kkShr2 || !isKK(kkShr2.getLhs()) || !isConst(kkShr2.getRhs(), 2)) {
     return false;
   }
 
@@ -911,7 +907,7 @@ bool isPackedQ5_0Generic(Operation *op) {
     }
   }
   int64_t k0 = aType.getDimSize(3);
-  if (k0 <= 0 || k0 % 32 != 0 || dType.getDimSize(3) != k0 / 32 ||
+  if ( k0 % 32 != 0 || dType.getDimSize(3) != k0 / 32 ||
       qhType.getDimSize(3) != k0 / 8 || qsType.getDimSize(3) != k0 / 2) {
     return false;
   }
@@ -935,3 +931,4 @@ bool isPackedQ5_0Generic(Operation *op) {
 }
 
 } // namespace mlir::iree_compiler::IREE::Codegen
+//affine dim expr,affine expr ,affine map

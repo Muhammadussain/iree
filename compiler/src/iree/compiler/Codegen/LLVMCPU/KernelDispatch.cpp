@@ -3209,7 +3209,6 @@ setPackedQ5_0GenericRootConfig(mlir::FunctionOpInterface entryPointFn,
   SmallVector<int64_t> tileSizes = {1, 1, 0, 0, 0, 0};
   LoweringConfigGenerator generator(genericOp);
   generator.setDistributionTileSizes(tileSizes);
-  generator.setVectorTileSizes(tileSizes);
   IREE::CPU::LoweringConfigAttr loweringConfig =
       generator.generateCPULoweringConfig();
   return setOpConfigAndEntryPointFnTranslation(
