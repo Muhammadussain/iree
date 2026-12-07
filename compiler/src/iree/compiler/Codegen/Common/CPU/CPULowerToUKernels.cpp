@@ -283,7 +283,9 @@ matchDAGForQ5_0GemmUKernel(RewriterBase &rewriter, linalg::GenericOp op) {
   if (!targetAttr || !hasUkernel(targetAttr.getConfiguration(), ukernelName)) {
     return failure();
   }
-  if (!IREE::Codegen::isPackedQ5_0Generic(op)) {
+  std::optional<IREE::Codegen::PackedQ5_0GenericInfo> info =
+      IREE::Codegen::getPackedQ5_0GenericInfo(op);
+  if (!info) {
     return rewriter.notifyMatchFailure(op, "not a packed Q5_0 generic");
   }
   Value a = op.getDpsInputOperand(0)->get();
@@ -292,23 +294,30 @@ matchDAGForQ5_0GemmUKernel(RewriterBase &rewriter, linalg::GenericOp op) {
   Value qs = op.getDpsInputOperand(3)->get();
   Value out = op.getDpsInitOperand(0)->get();
   auto outType = cast<ShapedType>(out.getType());
+  auto aType = cast<ShapedType>(a.getType());
+  auto dType = cast<ShapedType>(d.getType());
 
   uint32_t flags = IREE_UK_FLAG_Q5_0_GEMM_TYPE_F16F16I8I8F32 |
                    IREE_UK_FLAG_Q5_0_GEMM_ACCUMULATE;
 
   Location loc = op.getLoc();
-  Value m1 = tensor::DimOp::create(rewriter, loc, a, 0);
+  // M1/M0 unit loops may have been folded away. The packed buffers are still
+  // physically [M1,K1,M0,K0] / [M1,N1,M0,N0]; only the tensor rank changed, so
+  // pass the folded operands and the recovered sizes.
+  Value one = arith::ConstantIndexOp::create(rewriter, loc, 1);
+  Value m1 = info->hasM1 ? tensor::DimOp::create(rewriter, loc, a, 0) : one;
   Value n1 = tensor::DimOp::create(rewriter, loc, d, 0);
-  Value k1 = tensor::DimOp::create(rewriter, loc, a, 1);
-  auto getDimAsI32 = [](RewriterBase &rewriter, Location loc, Value value,
-                        int dim) -> Value {
-    return arith::IndexCastOp::create(
-        rewriter, loc, rewriter.getI32Type(),
-        tensor::DimOp::create(rewriter, loc, value, dim));
-  };
-  Value m0 = getDimAsI32(rewriter, loc, a, 2);
-  Value n0 = getDimAsI32(rewriter, loc, d, 2);
-  Value k0 = getDimAsI32(rewriter, loc, a, 3);
+  Value k1 = tensor::DimOp::create(rewriter, loc, a, info->hasM1 ? 1 : 0);
+  Value m0 = arith::ConstantOp::create(
+      rewriter, loc,
+      rewriter.getI32IntegerAttr(static_cast<int32_t>(info->m0)));
+  Value n0 = arith::ConstantOp::create(
+      rewriter, loc,
+      rewriter.getI32IntegerAttr(static_cast<int32_t>(dType.getDimSize(2))));
+  Value k0 = arith::ConstantOp::create(
+      rewriter, loc,
+      rewriter.getI32IntegerAttr(static_cast<int32_t>(
+          aType.getDimSize(aType.getRank() - 1))));
   Value flagsVal = arith::ConstantOp::create(rewriter, loc,
                                              rewriter.getI32IntegerAttr(flags));
   auto fn = getFnNameAndDefAttrs(ukernelName, rewriter, targetAttr);

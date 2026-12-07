@@ -39,6 +39,7 @@ add_custom_command(OUTPUT internal_headers_filegroup.stamp
     "mmt4d.h"
     "mmt4d_internal.h"
     "q5_0_gemm.h"
+    "q5_0_gemm_internal.h"
     "pack.h"
     "pack_internal.h"
     "query_tile_sizes.h"

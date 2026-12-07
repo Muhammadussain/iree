@@ -768,14 +768,14 @@ static bool isExtOf(Value v, Value arg) {
   return ext && ext.getIn() == arg;
 }
 
-/// True if `v` = (kk) where kk = index_cast(linalg.index 5) : i32.
-static bool isKK(Value v) {
+/// True if `v` = (kk) where kk = index_cast(linalg.index kkDim) : i32.
+static bool isKK(Value v, unsigned kkDim) {
   auto cast = v.getDefiningOp<arith::IndexCastOp>();
   if (!cast || !cast.getType().isSignlessInteger(32)) {
     return false;
   }
   auto index = cast.getIn().getDefiningOp<linalg::IndexOp>();
-  return index && index.getDim() == 5;
+  return index && index.getDim() == kkDim;
 }
 
 /// The body must compute (operands in exactly this order):
@@ -783,7 +783,7 @@ static bool isKK(Value v) {
 ///   hbitUp = ((extui(qh) >> (kk & 7)) & 1) << 4
 ///   w      = sitofp((nibble | hbitUp) - 16) * extf(d)
 ///   out'   = (extf(a) * w) + out
-static bool matchPackedQ5_0Body(Block &block) {
+static bool matchPackedQ5_0Body(Block &block, unsigned kkDim) {
   if (block.getNumArguments() != 5) {
     return false;
   }
@@ -840,7 +840,8 @@ static bool matchPackedQ5_0Body(Block &block) {
     return false;
   }
   auto kkShr2 = and4.getLhs().getDefiningOp<arith::ShRUIOp>();
-  if (!kkShr2 || !isKK(kkShr2.getLhs()) || !isConst(kkShr2.getRhs(), 2)) {
+  if (!kkShr2 || !isKK(kkShr2.getLhs(), kkDim) ||
+      !isConst(kkShr2.getRhs(), 2)) {
     return false;
   }
 
@@ -858,33 +859,92 @@ static bool matchPackedQ5_0Body(Block &block) {
     return false;
   }
   auto pos = qhShift.getRhs().getDefiningOp<arith::AndIOp>();
-  return pos && isKK(pos.getLhs()) && isConst(pos.getRhs(), 7);
+  return pos && isKK(pos.getLhs(), kkDim) && isConst(pos.getRhs(), 7);
 }
 
-bool isPackedQ5_0Generic(Operation *op) {
-  auto genericOp = dyn_cast<linalg::GenericOp>(op);
-  if (!genericOp) {
-    return false;
+/// Expected indexing maps for the packed Q5_0 generic with the given unit
+/// outer loops folded away. Loop order is always the canonical order with the
+/// folded loops removed: m1, n1, m0, n0, k1, kk.
+static SmallVector<AffineMap> getPackedQ5_0ExpectedMaps(MLIRContext *ctx,
+                                                        bool hasM1,
+                                                        bool hasM0) {
+  AffineExpr e0, e1, e2, e3, e4, e5;
+  bindDims(ctx, e0, e1, e2, e3, e4, e5);
+  if (hasM1 && hasM0) {
+    // e0=m1 e1=n1 e2=m0 e3=n0 e4=k1 e5=kk.
+    return {
+        AffineMap::get(6, 0, {e0, e4, e2, e5}, ctx),
+        AffineMap::get(6, 0, {e1, e4, e3, e5.floorDiv(32)}, ctx),
+        AffineMap::get(6, 0, {e1, e4, e3, e5.floorDiv(8)}, ctx),
+        AffineMap::get(6, 0,
+                       {e1, e4, e3, e5.floorDiv(32) * 16 + e5 % 16}, ctx),
+        AffineMap::get(6, 0, {e0, e1, e2, e3}, ctx),
+    };
   }
+  if (hasM1) {
+    // e0=m1 e1=n1 e2=n0 e3=k1 e4=kk.
+    return {
+        AffineMap::get(5, 0, {e0, e3, e4}, ctx),
+        AffineMap::get(5, 0, {e1, e3, e2, e4.floorDiv(32)}, ctx),
+        AffineMap::get(5, 0, {e1, e3, e2, e4.floorDiv(8)}, ctx),
+        AffineMap::get(5, 0, {e1, e3, e2, e4.floorDiv(32) * 16 + e4 % 16},
+                       ctx),
+        AffineMap::get(5, 0, {e0, e1, e2}, ctx),
+    };
+  }
+  if (hasM0) {
+    // e0=n1 e1=m0 e2=n0 e3=k1 e4=kk.
+    return {
+        AffineMap::get(5, 0, {e3, e1, e4}, ctx),
+        AffineMap::get(5, 0, {e0, e3, e2, e4.floorDiv(32)}, ctx),
+        AffineMap::get(5, 0, {e0, e3, e2, e4.floorDiv(8)}, ctx),
+        AffineMap::get(5, 0, {e0, e3, e2, e4.floorDiv(32) * 16 + e4 % 16},
+                       ctx),
+        AffineMap::get(5, 0, {e0, e1, e2}, ctx),
+    };
+  }
+  // e0=n1 e1=n0 e2=k1 e3=kk.
+  return {
+      AffineMap::get(4, 0, {e2, e3}, ctx),
+      AffineMap::get(4, 0, {e0, e2, e1, e3.floorDiv(32)}, ctx),
+      AffineMap::get(4, 0, {e0, e2, e1, e3.floorDiv(8)}, ctx),
+      AffineMap::get(4, 0, {e0, e2, e1, e3.floorDiv(32) * 16 + e3 % 16}, ctx),
+      AffineMap::get(4, 0, {e0, e1}, ctx),
+  };
+}
 
-  // Loops: m1, n1, m0, n0 parallel; k1, kk reductions.
+static std::optional<PackedQ5_0GenericInfo>
+matchPackedQ5_0GenericCandidate(linalg::GenericOp genericOp, bool hasM1,
+                                bool hasM0) {
+  // Loops: m1?, n1?, m0?, n0?, k1, kk; the last two are reductions.
+  int64_t numLoops = genericOp.getNumLoops();
+  SmallVector<AffineMap> expectedMaps =
+      getPackedQ5_0ExpectedMaps(genericOp.getContext(), hasM1, hasM0);
+  if (expectedMaps.size() != 5 ||
+      expectedMaps[0].getNumDims() != numLoops) {
+    return std::nullopt;
+  }
   using IT = utils::IteratorType;
-  SmallVector<IT> expectedIterTypes = {IT::parallel, IT::parallel, IT::parallel,
-                                       IT::parallel, IT::reduction,
-                                       IT::reduction};
+  SmallVector<IT> expectedIterTypes(numLoops, IT::parallel);
+  expectedIterTypes[numLoops - 2] = IT::reduction;
+  expectedIterTypes[numLoops - 1] = IT::reduction;
   if (genericOp.getIteratorTypesArray() != expectedIterTypes) {
-    return false;
+    return std::nullopt;
+  }
+  if (genericOp.getIndexingMapsArray() != expectedMaps) {
+    return std::nullopt;
   }
 
-  // Operands: a, d, qh, qs in; out. All ranked tensors of rank 4.
+  // Operands: a, d, qh, qs in; out. Each rank must match its indexing map.
   if (genericOp.getNumDpsInputs() != 4 || genericOp.getNumDpsInits() != 1) {
-    return false;
+    return std::nullopt;
   }
   SmallVector<RankedTensorType> types;
-  for (OpOperand &operand : genericOp->getOpOperands()) {
+  for (auto [operand, map] :
+       llvm::zip_equal(genericOp->getOpOperands(), expectedMaps)) {
     auto type = dyn_cast<RankedTensorType>(operand.get().getType());
-    if (!type || type.getRank() != 4) {
-      return false;
+    if (!type || type.getRank() != map.getNumResults()) {
+      return std::nullopt;
     }
     types.push_back(type);
   }
@@ -896,38 +956,78 @@ bool isPackedQ5_0Generic(Operation *op) {
       !qhType.getElementType().isSignlessInteger(8) ||
       !qsType.getElementType().isSignlessInteger(8) ||
       !outType.getElementType().isF32()) {
-    return false;
+    return std::nullopt;
+  }
+
+  // The D/QH/QS operands keep their packed rank; only unit M loops fold.
+  if (dType.getRank() != 4 || qhType.getRank() != 4 ||
+      qsType.getRank() != 4) {
+    return std::nullopt;
   }
 
   // Tile (inner) sizes: static, and K0 = 32*KB, qh has K0/8 bytes, qs K0/2.
-  for (RankedTensorType type : types) {
-    if (ShapedType::isDynamic(type.getDimSize(2)) ||
-        ShapedType::isDynamic(type.getDimSize(3))) {
-      return false;
+  int64_t k0 = aType.getDimSize(aType.getRank() - 1);
+  int64_t k1 = dType.getDimSize(1);
+  int64_t n0 = qhType.getDimSize(2);
+  if (ShapedType::isDynamic(k0) || ShapedType::isDynamic(k1) ||
+      ShapedType::isDynamic(n0) || k0 % 32 != 0 || n0 <= 0 ||
+      dType.getDimSize(3) != k0 / 32 ||
+      qhType.getDimSize(3) != k0 / 8 || qsType.getDimSize(3) != k0 / 2 ||
+      qhType.getDimSize(1) != k1 || qsType.getDimSize(1) != k1 ||
+      dType.getDimSize(2) != n0 || qsType.getDimSize(2) != n0) {
+    return std::nullopt;
+  }
+
+  // The activation K dim must line up with the other operands.
+  int64_t aK1Idx = hasM1 ? 1 : 0;
+  if (!ShapedType::isDynamic(aType.getDimSize(aK1Idx)) &&
+      aType.getDimSize(aK1Idx) != k1) {
+    return std::nullopt;
+  }
+
+  // Recover the inner M tile. With M0 folded it is exactly 1.
+  int64_t m0 = 1;
+  if (hasM0) {
+    int64_t aM0Idx = hasM1 ? 2 : 1;
+    m0 = aType.getDimSize(aM0Idx);
+    if (ShapedType::isDynamic(m0) || m0 <= 0) {
+      return std::nullopt;
     }
   }
-  int64_t k0 = aType.getDimSize(3);
-  if ( k0 % 32 != 0 || dType.getDimSize(3) != k0 / 32 ||
-      qhType.getDimSize(3) != k0 / 8 || qsType.getDimSize(3) != k0 / 2) {
-    return false;
-  }
 
-  // Indexing maps, exactly.
-  MLIRContext *ctx = genericOp.getContext();
-  AffineExpr d0, d1, d2, d3, d4, d5;
-  bindDims(ctx, d0, d1, d2, d3, d4, d5);
-  SmallVector<AffineMap> expectedMaps = {
-      AffineMap::get(6, 0, {d0, d4, d2, d5}, ctx),
-      AffineMap::get(6, 0, {d1, d4, d3, d5.floorDiv(32)}, ctx),
-      AffineMap::get(6, 0, {d1, d4, d3, d5.floorDiv(8)}, ctx),
-      AffineMap::get(6, 0, {d1, d4, d3, d5.floorDiv(32) * 16 + d5 % 16}, ctx),
-      AffineMap::get(6, 0, {d0, d1, d2, d3}, ctx),
-  };
-  if (genericOp.getIndexingMapsArray() != expectedMaps) {
-    return false;
+  if (!matchPackedQ5_0Body(*genericOp.getBlock(), numLoops - 1)) {
+    return std::nullopt;
   }
+  return PackedQ5_0GenericInfo{hasM1, hasM0, m0};
+}
 
-  return matchPackedQ5_0Body(*genericOp.getBlock());
+std::optional<PackedQ5_0GenericInfo>
+getPackedQ5_0GenericInfo(Operation *op) {
+  auto genericOp = dyn_cast<linalg::GenericOp>(op);
+  if (!genericOp) {
+    return std::nullopt;
+  }
+  switch (genericOp.getNumLoops()) {
+  case 6:
+    return matchPackedQ5_0GenericCandidate(genericOp, /*hasM1=*/true,
+                                           /*hasM0=*/true);
+  case 5:
+    if (auto info = matchPackedQ5_0GenericCandidate(genericOp, /*hasM1=*/true,
+                                                    /*hasM0=*/false)) {
+      return info;
+    }
+    return matchPackedQ5_0GenericCandidate(genericOp, /*hasM1=*/false,
+                                           /*hasM0=*/true);
+  case 4:
+    return matchPackedQ5_0GenericCandidate(genericOp, /*hasM1=*/false,
+                                           /*hasM0=*/false);
+  default:
+    return std::nullopt;
+  }
+}
+
+bool isPackedQ5_0Generic(Operation *op) {
+  return getPackedQ5_0GenericInfo(op).has_value();
 }
 
 } // namespace mlir::iree_compiler::IREE::Codegen

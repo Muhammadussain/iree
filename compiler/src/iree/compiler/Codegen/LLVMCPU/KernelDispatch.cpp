@@ -3206,7 +3206,18 @@ setConvDataTiledGenericRootConfig(mlir::FunctionOpInterface entryPointFn,
 static LogicalResult
 setPackedQ5_0GenericRootConfig(mlir::FunctionOpInterface entryPointFn,
                                linalg::GenericOp genericOp) {
-  SmallVector<int64_t> tileSizes = {1, 1, 0, 0, 0, 0};
+  // Unit M loops may have been folded away; still distribute one m1/n1 tile
+  // (when present) per workgroup. The ukernel runs the inner tile and K loops.
+  std::optional<IREE::Codegen::PackedQ5_0GenericInfo> info =
+      IREE::Codegen::getPackedQ5_0GenericInfo(genericOp);
+  if (!info) {
+    return failure();
+  }
+  SmallVector<int64_t> tileSizes(genericOp.getNumLoops(), 0);
+  tileSizes[0] = 1;  // n1, or m1 when that loop is still present.
+  if (info->hasM1) {
+    tileSizes[1] = 1;  // n1
+  }
   LoweringConfigGenerator generator(genericOp);
   generator.setDistributionTileSizes(tileSizes);
   IREE::CPU::LoweringConfigAttr loweringConfig =
